@@ -43,7 +43,9 @@ export type HistoryEntry = {
   index?: number;
 };
 type HistoryContainer = { Metadata?: HistoryEntry[] };
-type SectionsContainer = { Directory?: { key: string; type: string }[] };
+type SectionsContainer = {
+  Directory?: { key: string; type: string; agent: string }[];
+};
 type MetadataContainer = {
   Metadata?: {
     ratingKey: string;
@@ -59,6 +61,13 @@ type MetadataContainer = {
 const LIBRARY_TYPES = { video: ["movie", "show"], music: ["artist"] } as const;
 
 export type HistoryKind = keyof typeof LIBRARY_TYPES;
+
+/**
+ * Plex's Personal Media agents, which match nothing online. Home videos live in a movie-type
+ * library that uses one, so this keeps them out of the film row while real films (Plex Movie
+ * agent) stay in.
+ */
+const PERSONAL_MEDIA_AGENTS = ["tv.plex.agents.none", "com.plexapp.agents.none"];
 
 export type OwnerHistory = { serverUrl: string; entries: HistoryEntry[] };
 
@@ -84,7 +93,11 @@ export async function getOwnerHistory(
     );
     const types: readonly string[] = LIBRARY_TYPES[kind];
     const sectionIds = (sections.Directory ?? [])
-      .filter((section) => types.includes(section.type))
+      .filter(
+        (section) =>
+          types.includes(section.type) &&
+          !PERSONAL_MEDIA_AGENTS.includes(section.agent),
+      )
       .map((section) => section.key);
     if (sectionIds.length === 0) return { serverUrl, entries: [] };
 
