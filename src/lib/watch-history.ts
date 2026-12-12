@@ -1,7 +1,12 @@
 import { cacheLife, cacheTag } from "next/cache";
 
 import { PLEX_OWNER_ACCOUNT_ID } from "@/constants/plex";
-import { getPlexContainer, getPlexServerUrl } from "@/lib/plex";
+import {
+  getPlexContainer,
+  getPlexServerUrl,
+  PLEX_HISTORY_DEADLINE_MS,
+  PLEX_METADATA_DEADLINE_MS,
+} from "@/lib/plex";
 import { RECENT_SHOWS_LIMIT } from "@/constants/hobbies";
 
 export type WatchedMovie = {
@@ -76,9 +81,7 @@ export type OwnerHistory = { serverUrl: string; entries: HistoryEntry[] };
  * by the film and TV rows. Music is asked for separately, because the history has no type filter
  * and an afternoon of songs would otherwise push every film and episode out of the page of rows.
  */
-export async function getOwnerHistory(
-  kind: HistoryKind,
-): Promise<OwnerHistory | null> {
+export async function getOwnerHistory(kind: HistoryKind): Promise<OwnerHistory | null> {
   "use cache";
   cacheLife("minutes");
   cacheTag("plex-history");
@@ -86,10 +89,14 @@ export async function getOwnerHistory(
   // Errors thrown inside a cached function fail the prerender even if the caller catches them,
   // so a missing token, unreachable NAS, or API change degrades to "no section" here.
   try {
-    const serverUrl = await getPlexServerUrl();
+    // One deadline for the whole chain, so it gives up (and caches "no section") before Vercel
+    // kills the function.
+    const signal = AbortSignal.timeout(PLEX_HISTORY_DEADLINE_MS);
+    const serverUrl = await getPlexServerUrl(signal);
     const sections = await getPlexContainer<SectionsContainer>(
       serverUrl,
       "/library/sections",
+      signal,
     );
     const types: readonly string[] = LIBRARY_TYPES[kind];
     const sectionIds = (sections.Directory ?? [])
@@ -107,13 +114,11 @@ export async function getOwnerHistory(
       `/status/sessions/history/all?accountID=${PLEX_OWNER_ACCOUNT_ID}` +
         `&librarySectionID=${sectionIds.join(",")}` +
         "&sort=viewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=100",
+      signal,
     );
     return { serverUrl, entries: history.Metadata ?? [] };
   } catch (error) {
-    console.error(
-      `getOwnerHistory: could not load Plex ${kind} history`,
-      error,
-    );
+    console.error(`getOwnerHistory: could not load Plex ${kind} history`, error);
     return null;
   }
 }
@@ -146,10 +151,9 @@ export async function getRecentMovies(): Promise<WatchedMovie[]> {
     const metadata = await getPlexContainer<MetadataContainer>(
       history.serverUrl,
       `/library/metadata/${keys}`,
+      AbortSignal.timeout(PLEX_METADATA_DEADLINE_MS),
     );
-    const byKey = new Map(
-      metadata.Metadata?.map((movie) => [movie.ratingKey, movie]),
-    );
+    const byKey = new Map(metadata.Metadata?.map((movie) => [movie.ratingKey, movie]));
 
     return entries.flatMap((entry) => {
       const movie = byKey.get(entry.ratingKey!);
@@ -190,12 +194,7 @@ export async function getRecentShows(): Promise<WatchedShow[]> {
   const shows: WatchedShow[] = [];
   const seen = new Set<string>();
   for (const item of history.entries) {
-    if (
-      item.type !== "episode" ||
-      !item.grandparentKey ||
-      !item.grandparentTitle
-    )
-      continue;
+    if (item.type !== "episode" || !item.grandparentKey || !item.grandparentTitle) continue;
     if (item.parentIndex === undefined || item.index === undefined) continue;
     if (seen.has(item.grandparentKey)) continue;
     seen.add(item.grandparentKey);
